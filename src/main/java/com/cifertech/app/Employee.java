@@ -19,4 +19,7 @@ public class Employee extends PanacheEntityBase {
 
     @Column
     public Integer edad;
+
+    @Column(nullable = false, length = 100)
+    public String telefono;
 }

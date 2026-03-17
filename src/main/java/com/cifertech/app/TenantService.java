@@ -1,11 +1,16 @@
 package com.cifertech.app;
 
 import io.agroal.api.AgroalDataSource;
+import io.quarkus.agroal.DataSource;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
+import jakarta.enterprise.inject.Any;
+import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
+import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.flywaydb.core.Flyway;
+import org.jboss.logging.Logger;
 
 import java.sql.Connection;
 import java.sql.ResultSet;
@@ -16,26 +21,49 @@ import java.util.List;
 
 @ApplicationScoped
 public class TenantService {
+    
+    private static final Logger LOG = Logger.getLogger(TenantService.class);
 
     @Inject
-    AgroalDataSource dataSource;
+    @Any
+    Instance<AgroalDataSource> dataSources;
+
+    @ConfigProperty(name = "app.tenant.databases", defaultValue = "xenia_db1")
+    List<String> tenantDatabases;
 
     /**
      * Listener that automatically runs migrations on all existing tenant schemas
-     * when the Quarkus application starts up.
+     * across all configured databases when the Quarkus application starts up.
      */
     void onStart(@Observes StartupEvent ev) {
-        migrateAllTenants();
+        migrateAllTenantsInAllDatabases();
     }
 
-    public void migrateAllTenants() {
-        List<String> schemas = getAllTenantSchemas();
-        for (String schema : schemas) {
-            runMigrations(schema);
+    public void migrateAllTenantsInAllDatabases() {
+        for (String dbName : tenantDatabases) {
+            LOG.info("Checking schemas for database: " + dbName);
+            try {
+                AgroalDataSource dataSource = getDataSource(dbName);
+                List<String> schemas = getAllTenantSchemas(dataSource);
+                for (String schema : schemas) {
+                    LOG.info("Running migrations for schema: " + schema + " in db: " + dbName);
+                    runMigrations(dataSource, schema);
+                }
+            } catch (Exception e) {
+                LOG.error("Failed to migrate tenants for db: " + dbName, e);
+            }
         }
     }
 
-    private List<String> getAllTenantSchemas() {
+    private AgroalDataSource getDataSource(String dbName) {
+        Instance<AgroalDataSource> dsInstance = dataSources.select(new DataSource.DataSourceLiteral(dbName));
+        if (dsInstance.isUnsatisfied()) {
+             throw new IllegalArgumentException("No datasource configured for: " + dbName);
+        }
+        return dsInstance.get();
+    }
+
+    private List<String> getAllTenantSchemas(AgroalDataSource dataSource) {
         List<String> schemas = new ArrayList<>();
         try (Connection connection = dataSource.getConnection();
              Statement statement = connection.createStatement();
@@ -51,16 +79,17 @@ public class TenantService {
 
     /**
      * Creates a new tenant by:
-     * 1. Creating a PostgreSQL schema for the tenant
+     * 1. Creating a PostgreSQL schema for the tenant in the specified DB
      * 2. Running all Flyway migrations within that schema
      */
-    public void createTenant(String tenantName) {
+    public void createTenant(String dbName, String tenantName) {
         String schemaName = sanitizeSchemaName(tenantName);
-        createSchema(schemaName);
-        runMigrations(schemaName);
+        AgroalDataSource dataSource = getDataSource(dbName);
+        createSchema(dataSource, schemaName);
+        runMigrations(dataSource, schemaName);
     }
 
-    private void createSchema(String schemaName) {
+    private void createSchema(AgroalDataSource dataSource, String schemaName) {
         try (Connection connection = dataSource.getConnection();
              Statement statement = connection.createStatement()) {
             statement.execute("CREATE SCHEMA IF NOT EXISTS \"" + schemaName + "\"");
@@ -69,7 +98,7 @@ public class TenantService {
         }
     }
 
-    private void runMigrations(String schemaName) {
+    private void runMigrations(AgroalDataSource dataSource, String schemaName) {
         Flyway flyway = Flyway.configure()
                 .dataSource(dataSource)
                 .schemas(schemaName)

@@ -15,15 +15,25 @@ public class CustomTenantResolver implements TenantResolver {
 
     @Override
     public String getDefaultTenantId() {
-        return "public";
+        return "xenia_db1|public";
     }
 
     @Override
     public String resolveTenantId() {
+        String dbName = context.request().getHeader("x-db");
+        if (dbName == null || dbName.isBlank()) {
+            dbName = "xenia_db1"; // Or any fallback logic
+        } else {
+            dbName = dbName.toLowerCase().replaceAll("[^a-z0-9_]", "_");
+        }
+
         String tenant = context.request().getHeader("x-tenant");
         if (tenant == null || tenant.isBlank()) {
-            return getDefaultTenantId();
+            tenant = "public";
+        } else {
+            tenant = tenant.toLowerCase().replaceAll("[^a-z0-9_]", "_");
         }
-        return tenant.toLowerCase().replaceAll("[^a-z0-9_]", "_");
+
+        return dbName + "|" + tenant;
     }
 }
